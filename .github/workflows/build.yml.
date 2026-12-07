@@ -1,0 +1,801 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      - name: Generate Android project
+        run: |
+          mkdir -p app/src/main/java/com/mops/browser app/src/main/res/drawable
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "MopsBrowser"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.2.2' apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.mops.browser'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "com.mops.browser"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+
+              <application
+                  android:label="Мопс Браузер"
+                  android:icon="@drawable/ic_launcher"
+                  android:allowBackup="true"
+                  android:usesCleartextTraffic="true"
+                  android:hardwareAccelerated="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:windowSoftInputMode="adjustResize"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="http" />
+                          <data android:scheme="https" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:fillColor="#2E7D32" android:pathData="M0,0h108v108h-108z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M54,20a34,34 0 1,0 0.1,0z" />
+              <path android:fillColor="#2E7D32" android:pathData="M54,27a27,27 0 1,0 0.1,0z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M52,27h4v54h-4z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M27,52h54v4h-54z" />
+          </vector>
+          EOF
+
+          cat > app/src/main/java/com/mops/browser/MainActivity.java <<'EOF'
+          package com.mops.browser;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.app.DownloadManager;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.view.Gravity;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.inputmethod.EditorInfo;
+          import android.view.inputmethod.InputMethodManager;
+          import android.text.InputType;
+          import android.webkit.CookieManager;
+          import android.webkit.URLUtil;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebSettings;
+          import android.webkit.WebStorage;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ProgressBar;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import org.json.JSONArray;
+          import java.io.ByteArrayInputStream;
+          import java.util.ArrayList;
+
+          public class MainActivity extends Activity {
+
+              static final int MP = ViewGroup.LayoutParams.MATCH_PARENT;
+              static final int WC = ViewGroup.LayoutParams.WRAP_CONTENT;
+              static final int FILE_REQ = 77;
+              static final String DESK = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+              static final String[] ENGN = {"Яндекс", "Google", "DuckDuckGo", "Bing"};
+              static final String[] ENGU = {
+                      "https://yandex.ru/search/?text=",
+                      "https://www.google.com/search?q=",
+                      "https://duckduckgo.com/?q=",
+                      "https://www.bing.com/search?q="};
+              static final String[] ADS = {
+                      "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+                      "adservice.google.com", "an.yandex.ru", "adfox.ru", "adriver.ru",
+                      "taboola.com", "outbrain.com", "popads.net"};
+
+              SharedPreferences sp;
+              FrameLayout root, content;
+              EditText urlBar;
+              ProgressBar progress;
+              TextView tabsBtn;
+              ArrayList<WebView> tabs = new ArrayList<>();
+              int cur = -1;
+              View customView;
+              WebChromeClient.CustomViewCallback customCb;
+              ValueCallback<Uri[]> fileCb;
+              volatile boolean adblock = false;
+              boolean desktop = false;
+
+              int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              void toast(String s) {
+                  Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+              }
+
+              String home() {
+                  return sp.getString("home", "https://ya.ru");
+              }
+
+              WebView web() {
+                  return (cur >= 0 && cur < tabs.size()) ? tabs.get(cur) : null;
+              }
+
+              TextView btn(String t, View.OnClickListener l) {
+                  TextView b = new TextView(this);
+                  b.setText(t);
+                  b.setTextSize(20);
+                  b.setTextColor(Color.WHITE);
+                  b.setGravity(Gravity.CENTER);
+                  b.setOnClickListener(l);
+                  b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(48), 1f));
+                  return b;
+              }
+
+              @Override
+              protected void onCreate(Bundle saved) {
+                  super.onCreate(saved);
+                  sp = getSharedPreferences("mb", MODE_PRIVATE);
+                  adblock = sp.getBoolean("adblock", false);
+                  desktop = sp.getBoolean("desktop", false);
+                  getWindow().setStatusBarColor(Color.parseColor("#1B5E20"));
+                  if (Build.VERSION.SDK_INT <= 28) {
+                      requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
+                  }
+
+                  root = new FrameLayout(this);
+                  LinearLayout main = new LinearLayout(this);
+                  main.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(main, new FrameLayout.LayoutParams(MP, MP));
+
+                  LinearLayout top = new LinearLayout(this);
+                  top.setBackgroundColor(Color.parseColor("#2E7D32"));
+                  top.setGravity(Gravity.CENTER_VERTICAL);
+                  top.setPadding(dp(8), dp(6), dp(8), dp(6));
+                  urlBar = new EditText(this);
+                  urlBar.setSingleLine(true);
+                  urlBar.setTextSize(14);
+                  urlBar.setTextColor(Color.BLACK);
+                  urlBar.setHintTextColor(Color.GRAY);
+                  urlBar.setHint("Поиск или адрес сайта");
+                  urlBar.setBackgroundColor(Color.WHITE);
+                  urlBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+                  urlBar.setSelectAllOnFocus(true);
+                  urlBar.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+                  urlBar.setImeOptions(EditorInfo.IME_ACTION_GO);
+                  urlBar.setOnEditorActionListener((tv, action, ev) -> {
+                      if (action == EditorInfo.IME_ACTION_GO
+                              || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                          load(urlBar.getText().toString());
+                          hideKb();
+                          return true;
+                      }
+                      return false;
+                  });
+                  top.addView(urlBar, new LinearLayout.LayoutParams(0, WC, 1f));
+                  main.addView(top, new LinearLayout.LayoutParams(MP, WC));
+
+                  progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                  progress.setMax(100);
+                  progress.setVisibility(View.GONE);
+                  main.addView(progress, new LinearLayout.LayoutParams(MP, dp(3)));
+
+                  content = new FrameLayout(this);
+                  content.setBackgroundColor(Color.WHITE);
+                  main.addView(content, new LinearLayout.LayoutParams(MP, 0, 1f));
+
+                  LinearLayout bottom = new LinearLayout(this);
+                  bottom.setBackgroundColor(Color.parseColor("#2E7D32"));
+                  bottom.setOrientation(LinearLayout.HORIZONTAL);
+                  bottom.addView(btn("◀", v -> {
+                      if (web() != null && web().canGoBack()) web().goBack();
+                  }));
+                  bottom.addView(btn("▶", v -> {
+                      if (web() != null && web().canGoForward()) web().goForward();
+                  }));
+                  bottom.addView(btn("⟳", v -> {
+                      if (web() != null) web().reload();
+                  }));
+                  bottom.addView(btn("⌂", v -> {
+                      if (web() != null) web().loadUrl(home());
+                  }));
+                  tabsBtn = btn("[1]", v -> showTabs());
+                  tabsBtn.setTextSize(16);
+                  bottom.addView(tabsBtn);
+                  bottom.addView(btn("⋮", v -> showMenu()));
+                  main.addView(bottom, new LinearLayout.LayoutParams(MP, WC));
+
+                  setContentView(root);
+
+                  Uri d = getIntent().getData();
+                  newTab(d != null ? d.toString() : home());
+              }
+
+              @Override
+              protected void onNewIntent(Intent i) {
+                  super.onNewIntent(i);
+                  Uri d = i.getData();
+                  if (d != null) newTab(d.toString());
+              }
+
+              void hideKb() {
+                  InputMethodManager im = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                  im.hideSoftInputFromWindow(urlBar.getWindowToken(), 0);
+                  urlBar.clearFocus();
+              }
+
+              void applyUA(WebView w) {
+                  w.getSettings().setUserAgentString(desktop ? DESK : null);
+              }
+
+              void setFullscreen(boolean on) {
+                  getWindow().getDecorView().setSystemUiVisibility(on
+                          ? (View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                          | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+                          : 0);
+              }
+
+              WebView newWeb() {
+                  final WebView w = new WebView(this);
+                  WebSettings s = w.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setDatabaseEnabled(true);
+                  s.setBuiltInZoomControls(true);
+                  s.setDisplayZoomControls(false);
+                  s.setSupportZoom(true);
+                  s.setLoadWithOverviewMode(true);
+                  s.setUseWideViewPort(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+                  CookieManager.getInstance().setAcceptCookie(true);
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+                  applyUA(w);
+
+                  w.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onPageStarted(WebView view, String url, Bitmap icon) {
+                          if (view == web()) {
+                              if (!urlBar.hasFocus() && url != null && !url.startsWith("data:")) {
+                                  urlBar.setText(url);
+                              }
+                              progress.setVisibility(View.VISIBLE);
+                          }
+                      }
+
+                      @Override
+                      public void onPageFinished(WebView view, String url) {
+                          if (view == web()) {
+                              progress.setVisibility(View.GONE);
+                              updateNav();
+                          }
+                          addHistory(view.getTitle(), url);
+                      }
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                          String u = req.getUrl().toString();
+                          if (u.startsWith("http") || u.startsWith("about:") || u.startsWith("data:")
+                                  || u.startsWith("javascript:") || u.startsWith("blob:")) {
+                              return false;
+                          }
+                          try {
+                              Intent it = u.startsWith("intent:")
+                                      ? Intent.parseUri(u, Intent.URI_INTENT_SCHEME)
+                                      : new Intent(Intent.ACTION_VIEW, Uri.parse(u));
+                              startActivity(it);
+                          } catch (Exception e) {
+                              toast("Не удалось открыть ссылку");
+                          }
+                          return true;
+                      }
+
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                          if (adblock) {
+                              String host = req.getUrl().getHost();
+                              if (host != null) {
+                                  for (String a : ADS) {
+                                      if (host.equals(a) || host.endsWith("." + a)) {
+                                          return new WebResourceResponse("text/plain", "utf-8",
+                                                  new ByteArrayInputStream(new byte[0]));
+                                      }
+                                  }
+                              }
+                          }
+                          return super.shouldInterceptRequest(view, req);
+                      }
+
+                      @Override
+                      public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                          if (req.isForMainFrame()) {
+                              String html = "<html><body style='font-family:sans-serif;text-align:center;margin-top:20%'>"
+                                      + "<h2>Не удалось открыть страницу</h2><p>" + err.getDescription() + "</p></body></html>";
+                              view.loadDataWithBaseURL(null, html, "text/html", "utf-8", req.getUrl().toString());
+                          }
+                      }
+                  });
+
+                  w.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onProgressChanged(WebView view, int p) {
+                          if (view == web()) {
+                              progress.setProgress(p);
+                              progress.setVisibility(p < 100 ? View.VISIBLE : View.GONE);
+                          }
+                      }
+
+                      @Override
+                      public void onShowCustomView(View view, CustomViewCallback cb) {
+                          if (customView != null) {
+                              cb.onCustomViewHidden();
+                              return;
+                          }
+                          customView = view;
+                          customCb = cb;
+                          view.setBackgroundColor(Color.BLACK);
+                          root.addView(view, new FrameLayout.LayoutParams(MP, MP));
+                          setFullscreen(true);
+                      }
+
+                      @Override
+                      public void onHideCustomView() {
+                          if (customView == null) return;
+                          root.removeView(customView);
+                          customView = null;
+                          setFullscreen(false);
+                          if (customCb != null) customCb.onCustomViewHidden();
+                      }
+
+                      @Override
+                      public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                          if (fileCb != null) fileCb.onReceiveValue(null);
+                          fileCb = cb;
+                          try {
+                              startActivityForResult(params.createIntent(), FILE_REQ);
+                          } catch (Exception e) {
+                              fileCb = null;
+                              return false;
+                          }
+                          return true;
+                      }
+                  });
+
+                  w.setDownloadListener((url, ua, cd, mime, len) -> {
+                      try {
+                          DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+                          r.setMimeType(mime);
+                          String ck = CookieManager.getInstance().getCookie(url);
+                          if (ck != null) r.addRequestHeader("cookie", ck);
+                          if (ua != null) r.addRequestHeader("User-Agent", ua);
+                          String fn = URLUtil.guessFileName(url, cd, mime);
+                          r.setTitle(fn);
+                          r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                          r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fn);
+                          ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
+                          toast("Загрузка: " + fn);
+                      } catch (Exception e) {
+                          toast("Не удалось скачать файл");
+                      }
+                  });
+                  return w;
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (req == FILE_REQ) {
+                      if (fileCb != null) {
+                          fileCb.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
+                          fileCb = null;
+                      }
+                  } else {
+                      super.onActivityResult(req, res, data);
+                  }
+              }
+
+              // ---------- вкладки ----------
+
+              void newTab(String url) {
+                  WebView w = newWeb();
+                  tabs.add(w);
+                  switchTo(tabs.size() - 1);
+                  if (url != null) w.loadUrl(url);
+              }
+
+              void switchTo(int i) {
+                  content.removeAllViews();
+                  cur = i;
+                  WebView w = tabs.get(i);
+                  content.addView(w, new FrameLayout.LayoutParams(MP, MP));
+                  String u = w.getUrl();
+                  urlBar.setText(u == null ? "" : u);
+                  progress.setVisibility(View.GONE);
+                  updateNav();
+              }
+
+              void closeTab(int i) {
+                  boolean wasCur = (i == cur);
+                  WebView w = tabs.remove(i);
+                  if (wasCur) content.removeView(w);
+                  w.destroy();
+                  if (tabs.isEmpty()) {
+                      cur = -1;
+                      newTab(home());
+                      return;
+                  }
+                  if (wasCur) {
+                      cur = -1;
+                      switchTo(Math.min(i, tabs.size() - 1));
+                  } else if (i < cur) {
+                      cur--;
+                  }
+                  updateNav();
+              }
+
+              void updateNav() {
+                  tabsBtn.setText("[" + tabs.size() + "]");
+              }
+
+              void showTabs() {
+                  String[] n = new String[tabs.size()];
+                  for (int i = 0; i < n.length; i++) {
+                      WebView w = tabs.get(i);
+                      String t = w.getTitle();
+                      if (t == null || t.isEmpty()) t = w.getUrl();
+                      if (t == null || t.isEmpty()) t = "Новая вкладка";
+                      n[i] = (i == cur ? "● " : "○ ") + t;
+                  }
+                  new AlertDialog.Builder(this)
+                          .setTitle("Вкладки (" + tabs.size() + ")")
+                          .setItems(n, (d, k) -> switchTo(k))
+                          .setPositiveButton("+ Новая", (d, k) -> newTab(home()))
+                          .setNegativeButton("Закрыть текущую", (d, k) -> closeTab(cur))
+                          .setNeutralButton("Отмена", null)
+                          .show();
+              }
+
+              // ---------- адрес / поиск ----------
+
+              void load(String in) {
+                  in = in.trim();
+                  if (in.isEmpty() || web() == null) return;
+                  String u;
+                  if (in.startsWith("http://") || in.startsWith("https://")) {
+                      u = in;
+                  } else if (in.indexOf(' ') < 0 && in.indexOf('.') > 0) {
+                      u = "https://" + in;
+                  } else {
+                      u = ENGU[sp.getInt("eng", 0)] + Uri.encode(in);
+                  }
+                  web().loadUrl(u);
+              }
+
+              // ---------- закладки / история ----------
+
+              ArrayList<String[]> getList(String key) {
+                  ArrayList<String[]> r = new ArrayList<>();
+                  try {
+                      JSONArray a = new JSONArray(sp.getString(key, "[]"));
+                      for (int i = 0; i < a.length(); i++) {
+                          JSONArray p = a.getJSONArray(i);
+                          r.add(new String[]{p.getString(0), p.getString(1)});
+                      }
+                  } catch (Exception e) {
+                      // пустой список
+                  }
+                  return r;
+              }
+
+              void putList(String key, ArrayList<String[]> l) {
+                  JSONArray a = new JSONArray();
+                  for (String[] p : l) {
+                      JSONArray q = new JSONArray();
+                      q.put(p[0]);
+                      q.put(p[1]);
+                      a.put(q);
+                  }
+                  sp.edit().putString(key, a.toString()).apply();
+              }
+
+              void addHistory(String t, String u) {
+                  if (u == null || !u.startsWith("http")) return;
+                  ArrayList<String[]> l = getList("hist");
+                  for (int i = l.size() - 1; i >= 0; i--) {
+                      if (l.get(i)[1].equals(u)) l.remove(i);
+                  }
+                  l.add(0, new String[]{t == null ? u : t, u});
+                  while (l.size() > 150) l.remove(l.size() - 1);
+                  putList("hist", l);
+              }
+
+              void addBookmark() {
+                  WebView w = web();
+                  String u = (w == null) ? null : w.getUrl();
+                  if (u == null) {
+                      toast("Нечего добавлять");
+                      return;
+                  }
+                  ArrayList<String[]> l = getList("bm");
+                  for (String[] p : l) {
+                      if (p[1].equals(u)) {
+                          toast("Уже в закладках");
+                          return;
+                      }
+                  }
+                  String t = w.getTitle();
+                  l.add(0, new String[]{t == null ? u : t, u});
+                  putList("bm", l);
+                  toast("Добавлено в закладки");
+              }
+
+              void showList(String title, String key, boolean del) {
+                  final ArrayList<String[]> l = getList(key);
+                  if (l.isEmpty()) {
+                      toast("Пусто");
+                      return;
+                  }
+                  String[] n = new String[l.size()];
+                  for (int i = 0; i < n.length; i++) {
+                      String t = l.get(i)[0];
+                      n[i] = (t == null || t.isEmpty()) ? l.get(i)[1] : t;
+                  }
+                  AlertDialog.Builder b = new AlertDialog.Builder(this)
+                          .setTitle(title + (del ? " (долгое нажатие — удалить)" : ""))
+                          .setItems(n, (d, k) -> {
+                              if (web() != null) web().loadUrl(l.get(k)[1]);
+                          });
+                  b.setNeutralButton("Очистить", (d, k) -> {
+                      putList(key, new ArrayList<String[]>());
+                      toast("Очищено");
+                  });
+                  b.setNegativeButton("Закрыть", null);
+                  final AlertDialog dlg = b.create();
+                  dlg.show();
+                  if (del) {
+                      dlg.getListView().setOnItemLongClickListener((parent, view, pos, id) -> {
+                          l.remove(pos);
+                          putList(key, l);
+                          dlg.dismiss();
+                          toast("Удалено");
+                          return true;
+                      });
+                  }
+              }
+
+              // ---------- меню ----------
+
+              void showMenu() {
+                  String[] it = {
+                          "Добавить в закладки",
+                          "Закладки",
+                          "История",
+                          "Загрузки",
+                          "Версия для ПК: " + (desktop ? "вкл" : "выкл"),
+                          "Блок рекламы: " + (adblock ? "вкл" : "выкл"),
+                          "Поисковик: " + ENGN[sp.getInt("eng", 0)],
+                          "Сделать эту страницу домашней",
+                          "Поделиться ссылкой",
+                          "Очистить данные сайтов"};
+                  new AlertDialog.Builder(this).setItems(it, (d, k) -> {
+                      WebView w = web();
+                      switch (k) {
+                          case 0:
+                              addBookmark();
+                              break;
+                          case 1:
+                              showList("Закладки", "bm", true);
+                              break;
+                          case 2:
+                              showList("История", "hist", false);
+                              break;
+                          case 3:
+                              try {
+                                  startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS));
+                              } catch (Exception e) {
+                                  toast("Не удалось открыть загрузки");
+                              }
+                              break;
+                          case 4:
+                              desktop = !desktop;
+                              sp.edit().putBoolean("desktop", desktop).apply();
+                              for (WebView t : tabs) applyUA(t);
+                              if (w != null) w.reload();
+                              toast("Версия для ПК: " + (desktop ? "вкл" : "выкл"));
+                              break;
+                          case 5:
+                              adblock = !adblock;
+                              sp.edit().putBoolean("adblock", adblock).apply();
+                              if (w != null) w.reload();
+                              toast("Блок рекламы: " + (adblock ? "вкл" : "выкл"));
+                              break;
+                          case 6:
+                              new AlertDialog.Builder(this).setTitle("Поисковик").setItems(ENGN, (d2, j) -> {
+                                  sp.edit().putInt("eng", j).apply();
+                                  toast("Поисковик: " + ENGN[j]);
+                              }).show();
+                              break;
+                          case 7:
+                              if (w != null && w.getUrl() != null) {
+                                  sp.edit().putString("home", w.getUrl()).apply();
+                                  toast("Домашняя страница сохранена");
+                              }
+                              break;
+                          case 8:
+                              if (w != null && w.getUrl() != null) {
+                                  Intent s = new Intent(Intent.ACTION_SEND);
+                                  s.setType("text/plain");
+                                  s.putExtra(Intent.EXTRA_TEXT, w.getUrl());
+                                  startActivity(Intent.createChooser(s, "Поделиться"));
+                              }
+                              break;
+                          case 9:
+                              for (WebView t : tabs) {
+                                  t.clearCache(true);
+                                  t.clearHistory();
+                              }
+                              CookieManager.getInstance().removeAllCookies(null);
+                              WebStorage.getInstance().deleteAllData();
+                              putList("hist", new ArrayList<String[]>());
+                              toast("Данные очищены");
+                              break;
+                      }
+                  }).show();
+              }
+
+              // ---------- жизненный цикл ----------
+
+              @Override
+              public void onBackPressed() {
+                  if (customView != null) {
+                      customCb.onCustomViewHidden();
+                      root.removeView(customView);
+                      customView = null;
+                      setFullscreen(false);
+                      return;
+                  }
+                  WebView w = web();
+                  if (w != null && w.canGoBack()) {
+                      w.goBack();
+                  } else if (tabs.size() > 1) {
+                      closeTab(cur);
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  if (web() != null) web().onPause();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (web() != null) web().onResume();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  for (WebView w : tabs) w.destroy();
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MopsBrowser-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
